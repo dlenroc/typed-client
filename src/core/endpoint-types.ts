@@ -14,7 +14,7 @@ import type {
 
 declare const hintType: unique symbol;
 
-/** The type that `c.type<T>()` returns. */
+/** Type that `c.type<T>()` returns. */
 export type TypeHint<Value> = { readonly [hintType]: (value: Value) => Value };
 
 export type SchemaLike = TypeHint<any> | StandardSchemaV1<any, any>;
@@ -183,9 +183,8 @@ export type HttpMethod =
 declare const bodyMark: unique symbol;
 
 /**
- * A body declaration: a kind and an optional schema. Create it with
- * `c.json()`, `c.text()`, `c.binary()`, `c.urlencoded()`, `c.multipart()`,
- * `c.none()`, or `c.kind()`.
+ * Body declaration: a kind and an optional schema. Create it with a body
+ * helper such as `c.json()`.
  */
 export interface BodyDeclaration<
   Kind extends string = string,
@@ -195,49 +194,53 @@ export interface BodyDeclaration<
 }
 
 interface ResponseDescriptor {
-  /** @defaultValue `c.none()` */
+  /** Response body, such as `c.json<User>()`. Defaults to no body. */
   readonly body?: BodyDeclaration;
 
-  /** Receives raw, lowercase header names and can transform them. */
+  /**
+   * Schema or `c.type<T>()` for the response headers. It receives the raw
+   * headers, with lowercase names, and can transform them.
+   */
   readonly headers?: SchemaLike;
 }
 
 type ResponseDeclaration = BodyDeclaration | ResponseDescriptor;
 
 export interface EndpointDefinition {
-  /** @defaultValue "GET" */
+  /** HTTP method. Defaults to `GET`. */
   readonly method?: HttpMethod;
 
   /**
-   * Schema for the `path` call field. Its output fills `{name}`
-   * parameters.
+   * Schema or `c.type<T>()` for the path parameters. Its output fills each
+   * `{name}` in the template.
    */
   readonly path?: SchemaLike;
 
-  /** Schema for the `query` call field. Runs before URL encoding. */
+  /**
+   * Schema or `c.type<T>()` for the query fields. Runs before the query is
+   * encoded.
+   */
   readonly query?: SchemaLike;
 
   /**
-   * Schema for the `headers` call field. Runs before the transport applies
-   * header defaults.
+   * Schema or `c.type<T>()` for the request headers. Runs before the default
+   * `Content-Type` is added.
    */
   readonly headers?: SchemaLike;
 
-  /**
-   * The request body, for example `c.json<User>()`.
-   *
-   * @defaultValue `c.none()`: the call sends no body
-   */
+  /** Request body, such as `c.json<User>()`. Defaults to no body. */
   readonly body?: BodyDeclaration;
 
   /**
-   * The responses by status, for example `{ 200: c.json<User>() }`. Use
-   * `{ body, headers }` to validate headers. If there are no declared
-   * responses, pass `status` on each call.
+   * Responses by status, such as `{ 200: c.json<User>() }`. Use
+   * `{ body, headers }` to check the response headers too. Without declared
+   * responses, every call must pass `status`.
    */
   readonly responses?: Readonly<Record<number, ResponseDeclaration>>;
 
-  /** Passed by reference to the transport and included in `ClientError`. */
+  /**
+   * Your own data. Errors carry it as `error.meta`.
+   */
   readonly meta?: Readonly<Record<string, unknown>>;
 }
 
@@ -287,9 +290,7 @@ export type PreparedResponse<Declaration> =
         PreparedSchema<Declaration, "headers">
       >;
 
-/**
- * The normalized data of an endpoint. Each field is always present.
- */
+/** Endpoint returned by `c.endpoint`. Every field is present. */
 export interface Endpoint<
   Template extends string = string,
   Param extends string = string,
@@ -301,19 +302,19 @@ export interface Endpoint<
 > {
   readonly method: string;
 
-  /** The URL template as written, for example `/users/{id}`. */
+  /** URL template as written, such as `/users/{id}`. */
   readonly template: Template;
 
-  /** The names of the path parameters, in template order. */
+  /** Names of the path parameters, in template order. */
   readonly params: readonly Param[];
 
-  /** One schema for each call field, and the body kind. */
+  /** Schema of each request field, and the body kind. */
   readonly request: Request;
 
-  /** The declared responses by status. */
+  /** Declared responses by status. */
   readonly responses: Responses;
 
-  /** The `meta` value of the definition, by reference, or `{}`. */
+  /** `meta` of the definition, by reference, or `{}`. */
   readonly meta: Meta;
 }
 
@@ -396,10 +397,19 @@ type RejectOptional<Declaration, Fields extends PropertyKey> = {
 
 type ValidResponseDescriptor<Declaration> =
   (Declaration extends { readonly body: infer Body extends BodyDeclaration }
-    ? { readonly body: WithCheck<Body, ResponseBodyCheck<Body>> }
+    ? {
+        /** Response body, such as `c.json<User>()`. Defaults to no body. */
+        readonly body: WithCheck<Body, ResponseBodyCheck<Body>>;
+      }
     : unknown) &
   (Declaration extends { readonly headers: infer Headers extends SchemaLike }
-    ? { readonly headers: WithCheck<Headers, ResponseHeaderCheck<Headers>> }
+    ? {
+        /**
+         * Schema or `c.type<T>()` for the response headers. It receives the raw
+         * headers, with lowercase names, and can transform them.
+         */
+        readonly headers: WithCheck<Headers, ResponseHeaderCheck<Headers>>;
+      }
     : unknown);
 
 type ValidResponse<Declaration> =
@@ -430,6 +440,10 @@ type RequiredPathOutput<Url extends string, Output> =
 type ValidPathField<Url extends string, Declaration extends EndpointDefinition> =
   Declaration extends { readonly path: infer Schema extends SchemaLike }
     ? {
+        /**
+         * Schema or `c.type<T>()` for the path parameters. Its output fills
+         * each `{name}` in the template.
+         */
         readonly path: WithCheck<
           Schema,
           FirstFailure<
@@ -447,6 +461,10 @@ type ValidPathField<Url extends string, Declaration extends EndpointDefinition> 
 type ValidQueryField<Declaration extends EndpointDefinition> =
   Declaration extends { readonly query: infer Schema extends SchemaLike }
     ? {
+        /**
+         * Schema or `c.type<T>()` for the query fields. Runs before the query
+         * is encoded.
+         */
         readonly query: WithCheck<
           Schema,
           RequestSchemaCheck<
@@ -461,6 +479,10 @@ type ValidQueryField<Declaration extends EndpointDefinition> =
 type ValidHeaderField<Declaration extends EndpointDefinition> =
   Declaration extends { readonly headers: infer Schema extends SchemaLike }
     ? {
+        /**
+         * Schema or `c.type<T>()` for the request headers. Runs before the
+         * default `Content-Type` is added.
+         */
         readonly headers: WithCheck<
           Schema,
           RequestSchemaCheck<
@@ -474,7 +496,10 @@ type ValidHeaderField<Declaration extends EndpointDefinition> =
 
 type ValidBodyField<Declaration extends EndpointDefinition> =
   Declaration extends { readonly body: infer Body extends BodyDeclaration }
-    ? { readonly body: WithCheck<Body, RequestBodyCheck<Body>> }
+    ? {
+        /** Request body, such as `c.json<User>()`. Defaults to no body. */
+        readonly body: WithCheck<Body, RequestBodyCheck<Body>>;
+      }
     : unknown;
 
 type StatusKeys = number | `${number}`;
@@ -504,6 +529,11 @@ type ValidateEndpoint<
   ValidQueryField<Declaration> &
   ValidHeaderField<Declaration> &
   ValidBodyField<Declaration> & {
+    /**
+     * Responses by status, such as `{ 200: c.json<User>() }`. Use
+     * `{ body, headers }` to check the response headers too. Without declared
+     * responses, every call must pass `status`.
+     */
     readonly responses?: ValidResponses<NonNullable<Declaration["responses"]>>;
   };
 

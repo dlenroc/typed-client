@@ -41,11 +41,9 @@ export function appendQuery(url: string, query: QueryInput | undefined) {
 }
 
 /**
- * Join a base URL and the URL of a request.
- *
- * @remarks
- * `path`: the base URL is a prefix. `network`: the scheme of the base
- * URL is a prefix. `absolute`: the URL is sent as written.
+ * Join a base URL and the URL of a request. A `path` URL gets the base URL as
+ * a prefix, a `network` URL its scheme, and an `absolute` URL is sent as
+ * written.
  */
 export function createUrlResolver(
   baseUrl: string | undefined,
@@ -265,7 +263,7 @@ export function encodeJson(body: unknown) {
   return encoded;
 }
 
-/** Fetch `FormData` defaults for a file part. */
+// Fetch `FormData` defaults for a file part.
 export const defaultFilename = "blob";
 export const defaultFileMediaType = "application/octet-stream";
 
@@ -430,7 +428,8 @@ export function decodeMultipart(bytes: Uint8Array, header: string | undefined): 
     return -1;
   }
 
-  // Return the header offset, or zero for a closing delimiter.
+  // Return the header offset, 0 for a closing delimiter, or -1 if the
+  // boundary is not a delimiter.
   function afterDelimiter(at: number) {
     let next = at + boundary.length;
     const closing = bytes[next] === 45 && bytes[next + 1] === 45;

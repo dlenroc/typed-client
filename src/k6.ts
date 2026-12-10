@@ -44,6 +44,7 @@ type K6Response = Omit<Response, "tls_cipher_suite"> & {
   readonly tls_cipher_suite: Response["tls_cipher_suite"] | "";
 };
 
+/** Metadata of a k6 response, as the result's `transport`. */
 export interface K6ResponseMetadata {
   readonly timings: K6Response["timings"];
   readonly proto: K6Response["proto"];
@@ -357,7 +358,7 @@ function captureMode(endpoint: Endpoint, status: number | readonly number[] | un
   return mode;
 }
 
-/** The transport that {@link k6Transport} returns. */
+/** Transport returned by {@link k6Transport}. */
 export type K6Transport = Transport<
   K6RequestKinds,
   ResponseKindMap,
@@ -366,14 +367,11 @@ export type K6Transport = Transport<
 >;
 
 /**
- * Send requests with `k6/http`.
+ * Transport for `k6/http`.
  *
- * @remarks
- * Use k6 2.2 or later and add `@types/k6` for TypeScript. k6 does not
- * load npm packages directly. Bundle the script first. The transport
- * captures response bodies only for the expected response kinds.
- * Multipart fields accept `http.file()` values. Read response cookies
- * from k6's cookie jar, `http.cookieJar().cookiesForURL(url)`.
+ * Needs k6 2.2 or later. k6 does not load npm packages, so
+ * [bundle the script](https://grafana.com/docs/k6/latest/using-k6/modules/)
+ * first.
  *
  * @example
  * ```ts
@@ -387,22 +385,23 @@ export type K6Transport = Transport<
  *   await health({ status: 204, transport: { tags: { name: "health" } } });
  * }
  * ```
- *
- * @see {@link https://grafana.com/docs/k6/latest/using-k6/modules/ | Modules}
  */
 export function k6Transport(
   config: {
-    /** Relative endpoints append to this URL's path. */
+    /**
+     * Prepended as written to a template or raw path without a scheme. A path
+     * starting with `//` takes only its scheme.
+     */
     readonly baseUrl?: string;
 
-    /** @defaultValue The `k6/http` module */
+    /** Module to use instead of `k6/http`, for example a stub. */
     readonly http?: K6Http;
   } = {},
 ): K6Transport {
   const httpApi = config.http ?? http;
   const resolveUrl = createUrlResolver(config.baseUrl);
 
-  // One callback for each `status` value, so k6 does not create one per call.
+  // Reuse one callback per `status` value instead of creating one per call.
   const expectedCallbacks = new Map<number | string, Params["responseCallback"]>();
 
   return async (request) => {

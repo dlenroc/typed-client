@@ -28,21 +28,14 @@ export type {
 
 export const c = {
   /**
-   * Declare an HTTP endpoint with its request and response types.
+   * Declare an HTTP endpoint.
    *
-   * @defaultValue GET, with no request body.
-   *
-   * @remarks
-   * Each `{name}` before `?` or `#` is a required path parameter. A
-   * parameter can be part of a segment, for example `/files/{name}.json`
-   * or `/jobs/{id}:cancel`. `{}` is literal text. The client escapes path
-   * values with `encodeURIComponent`. If there are no declared responses,
-   * pass `status` on each call.
+   * Each `{name}` in the path, as in `/users/{id}`, is a required path
+   * parameter. The method defaults to `GET`. Without declared responses,
+   * every call must pass `status`.
    *
    * @example
    * ```ts
-   * import { c } from "@dlenroc/typed-client";
-   *
    * const createUser = c.endpoint("/users", {
    *   method: "POST",
    *   body: c.json<{ name: string }>(),
@@ -53,20 +46,21 @@ export const c = {
   endpoint,
 
   /**
-   * Supply a type without runtime validation, for example for `path`,
-   * `query`, or `headers`.
+   * A type without runtime validation, used in place of a schema.
    *
-   * @see {@link https://standardschema.dev/ | Standard Schema} for validation.
+   * @example
+   * ```ts
+   * c.endpoint("/users", { query: c.type<{ page?: number }>() });
+   * c.text(c.type<"ok">());
+   * ```
    */
   type,
 
   /**
-   * A JSON body. A type argument gives the type without validation. A
-   * schema validates and can transform it.
+   * JSON body, typed by a type argument or a schema.
    *
-   * @remarks
-   * Without either, a request body is any value for `JSON.stringify` and is
-   * optional, and a response body is the parsed JSON.
+   * Without either, a request body is optional and takes any value for
+   * `JSON.stringify`, and a response body is the parsed JSON.
    *
    * @example
    * ```ts
@@ -77,46 +71,43 @@ export const c = {
   json,
 
   /**
-   * A text body. A type argument gives the type without validation. A
-   * schema validates or transforms the string.
+   * Text body, typed by a type argument or a schema.
    */
   text,
 
   /**
-   * A byte body. A request sends an `ArrayBuffer` or a view. A response
-   * gives a `Uint8Array`.
+   * Binary body. You send an `ArrayBuffer` or a view and get a `Uint8Array`
+   * back.
    */
   binary,
 
   /**
-   * A URL-encoded form body. A request sends a string or fields. A response
-   * gives a record of strings. A type argument gives the type without
-   * validation.
+   * URL-encoded form body. You send an encoded string or fields and get a
+   * record of strings or string arrays back.
    */
   urlencoded,
 
   /**
-   * A multipart form body. A request sends fields with text or file values.
-   * A response gives a record of strings and files. A type argument gives
-   * the type without validation.
+   * Multipart form body. You send fields with text or file values and get a
+   * record of strings, files, or arrays of them back.
    */
   multipart,
 
-  /** No body. A request sends no body. A response body is discarded. */
+  /** No body. A response body is discarded without decoding. */
   none,
 
   /**
-   * A body kind of the bound transport, for example Fetch `blob` or
-   * `stream`. A schema validates or transforms the value.
+   * Body kind that only some transports support, such as Fetch `blob` or
+   * `stream`. Binding to a transport without it is a type error.
    */
   kind,
 
   /**
-   * Bind an endpoint to get a callable function. Groups keep their keys.
+   * Bind endpoints to a transport. Returns a function for an endpoint, or an
+   * object of functions with the same keys for a nested object of endpoints.
    *
-   * @remarks
-   * Import a transport from `/fetch`, `/playwright`, or `/k6`.
-   * See {@link Transport} to implement or wrap one.
+   * Transports come from `/fetch`, `/playwright` and `/k6`. See
+   * {@link Transport} to write one.
    *
    * @example
    * ```ts
@@ -130,12 +121,16 @@ export const c = {
   bind,
 
   /**
-   * Send one part of a call as given. The client skips the schema and the
-   * encoding of that part. All other parts stay checked.
+   * Send one part of a call without its schema, for negative tests. Strings
+   * are sent without encoding: a raw path, path parameter or query string as
+   * written, and a raw string for a JSON body as the JSON text. The other
+   * parts are still checked. `c.raw(value, kind)` sends a body as another
+   * body kind.
    *
    * @example
    * ```ts
    * await create({ body: c.raw("{broken"), status: 400 });
+   * await create({ body: c.raw("plain", "text"), status: 415 });
    * await get({ path: { id: c.raw("a/b") }, status: 404 });
    * await get({ path: c.raw("//host/x"), status: 200 });
    * ```

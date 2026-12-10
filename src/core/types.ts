@@ -9,10 +9,10 @@ type SchemaResult<Output> =
   | { readonly issues: readonly StandardIssue[] };
 
 /**
- * Request schemas receive the call inputs. Response schemas receive raw
- * headers or a decoded body. Both can validate asynchronously.
- *
- * @see {@link https://standardschema.dev/ | Standard Schema}
+ * A [Standard Schema](https://standardschema.dev/) validator, such as Zod.
+ * Request schemas receive the call input, and response schemas the raw
+ * headers or the decoded body. They can transform the value and run
+ * asynchronously.
  */
 export interface StandardSchemaV1<Input = unknown, Output = Input> {
   readonly "~standard": {
@@ -39,34 +39,32 @@ export type Fields<Value> =
   | PairInput<Value>;
 
 /**
- * The client sends a string without encoding it. Repeat pairs or use
- * arrays in records. Omit a field with `undefined` or send an empty value
- * with `null`.
+ * A query string, sent as written, or fields as a record or
+ * `[name, value]` pairs. An array value or a repeated name sends the field
+ * more than once. `undefined` omits a field, and `null` sends an empty
+ * value.
  */
 export type QueryInput = string | Fields<FieldScalar>;
 
 /**
- * Request headers by name.
- *
- * @remarks
- * The client sends header names as given. Names that differ only in case
- * are one header, so the client sends the last spelling and the last
- * value. k6, Playwright, and HTTP/2 can change the case. `undefined` is
- * the same as leaving the header out, `null` suppresses the header and
- * its default, and `""` sends an empty value.
+ * Request headers. Names are sent as written. Names that differ only in case
+ * are one header, and the last spelling and value win. k6, Playwright and
+ * HTTP/2 may change the case. `undefined` leaves a header out, `null`
+ * removes it, and `content-type: null` also drops the default `Content-Type`.
+ * `""` sends an empty value.
  */
 export type HeaderInput = Readonly<Record<string, FieldScalar>>;
 
-/** A view sends only its selected byte range. */
+/** Bytes to send. A view sends only its own byte range. */
 export type BinaryInput = ArrayBuffer | ArrayBufferView;
 
 export interface MultipartFile<Data = BinaryInput> {
   readonly data: Data;
 
-  /** @defaultValue "blob" when sending a file */
+  /** File name. Defaults to `blob` when sent. */
   readonly filename?: string;
 
-  /** @defaultValue "application/octet-stream" when sending a file */
+  /** Media type. Defaults to `application/octet-stream` when sent. */
   readonly mediaType?: string;
 }
 
@@ -76,8 +74,9 @@ export type NativeFormData = typeof globalThis extends {
 } ? Form : never;
 
 /**
- * Repeat pairs or use arrays in records. Omit a field with `undefined` or
- * send an empty value with `null`.
+ * Fields as a record or `[name, value]` pairs, or a native `FormData`. An
+ * array value or a repeated name sends the field more than once.
+ * `undefined` omits a field, and `null` sends an empty value.
  */
 export type MultipartInput = Fields<FieldScalar | MultipartFile> | NativeFormData;
 
@@ -101,19 +100,23 @@ export type MultipartResponse = Readonly<
 
 /**
  * Response headers with lowercase names. Repeated values are joined with
- * `", "`, and repeated `Set-Cookie` values with a newline.
+ * `", "`. Repeated `Set-Cookie` values are joined with a newline, except on
+ * k6, which joins them with `", "` itself.
  */
 export type ResponseHeaders = {
   readonly [Name in string]: string | undefined;
 };
 
-/** Extend or pick from these request kinds when defining a transport. */
+/**
+ * Request body kinds and the values they send. Extend it to describe what a
+ * custom transport can send.
+ */
 export interface RequestKindMap {
   readonly none: undefined;
 
   /**
-   * Serialized with `JSON.stringify`. If serialization fails, the call
-   * throws a `request` error.
+   * Sent with `JSON.stringify`. If that fails, the call throws a `request`
+   * error.
    */
   readonly json: unknown;
   readonly text: string;
@@ -121,14 +124,16 @@ export interface RequestKindMap {
   readonly urlencoded: QueryInput;
 
   /**
-   * The encoder sets the boundary, so the client removes a `Content-Type`
-   * of the caller. With a raw headers value, the client sends a supplied
-   * `Content-Type` unchanged.
+   * The encoder sets the boundary, so the client drops a `Content-Type`
+   * that the call sets, unless the headers are raw.
    */
   readonly multipart: MultipartInput;
 }
 
-/** Extend or pick from these response kinds when defining a transport. */
+/**
+ * Response body kinds and what they decode to. Extend it to describe what a
+ * custom transport can decode.
+ */
 export interface ResponseKindMap {
   readonly none: undefined;
   readonly json: JsonValue;
@@ -139,21 +144,18 @@ export interface ResponseKindMap {
 }
 
 /**
- * How a template or a raw path starts. `absolute`: with a scheme.
- * `network`: with `//`. `path`: all others.
+ * How a template or raw path starts: `absolute` with a scheme, `network` with
+ * `//`, and `path` otherwise.
  */
 export type Reference = "absolute" | "network" | "path";
 
-/**
- * The request that the client prepares for a transport. Treat nested
- * inputs as read-only.
- */
+/** Request prepared for a transport. Treat nested values as read-only. */
 export interface TransportRequest<
   Requests extends object = RequestKindMap,
   Responses extends object = ResponseKindMap,
   Options = unknown,
 > {
-  /** The endpoint of this call, by reference. */
+  /** Endpoint of this call, by reference. */
   readonly endpoint: Endpoint<
     string,
     string,
@@ -167,42 +169,39 @@ export interface TransportRequest<
 
   method: string;
 
-  /** The rendered template and query, or the raw `path` string. */
+  /** Rendered template and query, or the raw `path` string. */
   url: string;
 
-  /**
-   * How the written template, or the raw `path` string, starts. Parameter
-   * values do not change it.
-   */
+  /** How the template or raw path starts. Parameter values do not change it. */
   reference: Reference;
 
-  /** Values are a scalar or `null`. There are no `undefined` values. */
+  /** Headers to send. Values are a scalar or `null`, never `undefined`. */
   headers?: HeaderInput | undefined;
 
   bodyKind: keyof Requests & string;
 
-  /** `undefined` omits the body. Send JSON `null` as a value. */
+  /** `undefined` means no body. `null` is a value, sent as JSON `null`. */
   body?: unknown;
 
-  /** True if the client does not decode the body. */
+  /** `true` if the body will not be decoded. */
   discard: boolean;
 
-  /** Milliseconds to wait for the response, if the caller set a limit. */
+  /** Milliseconds to wait for the response, if the call set a limit. */
   timeout: number | undefined;
 
-  /** True if the transport must follow redirects. */
+  /** `true` if redirects must be followed. */
   follow: boolean;
 
-  /** The `status` value of the call, if the caller set it. */
+  /** The call's `status`, if set. */
   status: number | readonly number[] | undefined;
 
-  /** The `transport` value of the call, by reference. */
+  /** The call's `transport` options, by reference. */
   readonly options: Options | undefined;
 }
 
 /**
- * The response that a transport returns. The client calls `read` at most
- * once. The caller owns live resources returned by a successful call.
+ * Response returned by a transport. The client calls `read` at most once. The
+ * caller owns live values, such as a stream, that a successful call returns.
  */
 export type TransportResponse<
   Responses extends object = ResponseKindMap,
@@ -213,11 +212,11 @@ export type TransportResponse<
   readonly headers: ResponseHeaders;
 
   /**
-   * Decode once and release resources that the result does not need.
-   * Use `none` to discard the body. On an unexpected textual status the
-   * client requests `text` even if no endpoint declares that kind. Return
-   * `undefined` if the adapter has no diagnostic text to provide.
-   * Attach any secondary cleanup failure to a decoding error as `cleanupError`.
+   * Decode the body as `kind` and release what the result does not need.
+   * `none` discards the body. For a `status` error the client may ask for
+   * `text` even if no endpoint declares it. Return `undefined` if there is no
+   * text. If releasing fails as well, set that error as `cleanupError` on the
+   * error you throw.
    */
   read<Kind extends (keyof Responses & string) | "none" | "text">(
     kind: Kind,
@@ -235,30 +234,19 @@ export type TransportResponse<
   ? { readonly transport?: undefined }
   : {
       /**
-       * Set on every response. Copy out metadata that would otherwise
-       * retain the native response.
+       * Transport metadata, set on every response. Copy out values that would
+       * otherwise keep the native response alive.
        */
       readonly transport: Metadata;
     });
 
 /**
- * A function that sends a prepared request and returns a
- * {@link TransportResponse}.
- *
- * @remarks
- * See {@link TransportRequest} for the prepared input and
- * {@link TransportResponse} for response ownership.
- * Read the `transport` value of the call from `request.options` and expose
- * metadata through the response's `transport` field. Apply
- * `request.timeout` and `request.follow` if the transport can. Before
- * retrying a request, release the previous response with `read("none")`.
- * If creating the `TransportResponse` fails, release the native response.
+ * Sends a prepared {@link TransportRequest} and returns a
+ * {@link TransportResponse}. See "Custom transport" in the README for the
+ * rules.
  *
  * @example
  * ```ts
- * import { c } from "@dlenroc/typed-client";
- * import type { RequestKindMap, Transport } from "@dlenroc/typed-client";
- *
  * const empty: Transport<RequestKindMap, { none: undefined }> =
  *   async ({ url }) => ({
  *     url,

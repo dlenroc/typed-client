@@ -8,10 +8,10 @@ Declare typed HTTP endpoints and call them through Fetch, Playwright, or k6.
 npm install @dlenroc/typed-client
 ```
 
-The package uses ESM. Fetch works in Node.js 24+ and in browsers with
-`AbortSignal.any`.
+ESM only. Needs Node.js 24.11 or later. In a browser, the Fetch transport
+needs `AbortSignal.any`.
 
-## Declare and call an endpoint
+## Usage
 
 ```ts
 import { c } from "@dlenroc/typed-client";
@@ -42,18 +42,111 @@ if (result.status === 422) {
 const created = await createUser({ body: { name: "Ada" }, status: 201 });
 console.log(created.body.name);
 
+// Malformed JSON, expecting 400
 await createUser({ body: c.raw("{broken"), status: 400 });
 ```
 
-The call accepts the declared statuses by default. Passing `status: 201`
-narrows the result to the created user and throws for any other status.
-The last call sends malformed JSON to test the server's 400 response.
+A call accepts every declared status and returns a union you narrow by
+`status`. With `status`, it accepts only that status and throws a
+[`ClientError`](#clienterror) for any other.
 
-`c.endpoint` defaults to GET. Each `{name}` before `?` or `#` is a required
-path parameter. The client percent-encodes its value. Parameters can be
-part of a segment, as in `/files/{name}.json`. An empty `{}` stays literal.
+## API
 
-Bind a group to keep its names:
+### c.endpoint(template, definition?)
+
+Declares an endpoint. It returns a frozen object with `method`, `template`,
+`params`, `request`, `responses` and `meta`, typed as literals:
+`create.method` is `"POST"`, not `string`.
+
+Each `{name}` in the template is a required path parameter and its value is
+percent-encoded. A parameter can be part of a segment, as in
+`/files/{name}.json`. Braces after `?` or `#`, and an empty `{}`, are literal
+text.
+
+#### method
+
+Type: `string`\
+Default: `"GET"`
+
+#### body
+
+Type: a [body helper](#body-helpers)\
+Default: no body
+
+#### responses
+
+Type: `Record<number, BodyDeclaration | { body?, headers? }>`
+
+The response body for each status. Use `{ body, headers }` to also check the
+response headers with a schema or `c.type<T>()`. `{ headers }` alone means a
+response without a body.
+
+If there are no declared responses, pass [`status`](#status) on each call.
+
+#### path, query, headers
+
+Type: a [schema](#schemas) or `c.type<T>()`
+
+Without one, `path` is typed from the template, and `query` and `headers`
+accept any [fields](#query-and-headers).
+
+#### meta
+
+Type: `object`\
+Default: `{}`
+
+Your own data, such as an `operationId`. Errors carry it as
+[`error.meta`](#clienterror).
+
+### Body helpers
+
+The same helpers declare request and response bodies.
+
+| Helper           | Request value                   | Decoded response                   |
+| ---------------- | ------------------------------- | ---------------------------------- |
+| `c.none()`       | Omit the body                   | `undefined`                        |
+| `c.json()`       | Any value for `JSON.stringify`  | Parsed JSON                        |
+| `c.text()`       | String                          | String                             |
+| `c.binary()`     | `ArrayBuffer` or view           | `Uint8Array<ArrayBuffer>`          |
+| `c.urlencoded()` | Encoded string or fields        | Record of strings or arrays        |
+| `c.multipart()`  | Fields with text or file values | Record of strings, files or arrays |
+
+Each helper except `c.none()` takes an optional schema, as in
+`c.text(schema)`. `json`, `text`, `urlencoded` and `multipart` also take a
+type argument instead: `c.json<User>()`. Without either, a `c.json()` request
+body is optional.
+
+`c.kind(name, schema?)` declares a body kind that only some transports
+support, such as Fetch [`blob` and `stream`](#fetchtransportoptions).
+TypeScript reports an error at `c.bind` if the transport lacks it.
+
+### Schemas
+
+Any [Standard Schema](https://standardschema.dev/) validator, such as Zod,
+works for `path`, `query`, `headers`, and in a body helper. Request schemas
+receive the call input. Response schemas receive the raw headers or the
+decoded body. Both can transform the value and run asynchronously.
+
+```ts
+import { z } from "zod";
+
+const getVerifiedUser = c.bind(
+  c.endpoint("/users/{id}", {
+    responses: { 200: c.json(z.object({ id: z.number(), name: z.string() })) },
+  }),
+  transport,
+);
+
+const { body: user } = await getVerifiedUser({ path: { id: 42 } });
+```
+
+`c.type<T>()` gives a type without validation. It works wherever a schema
+does, as in `c.text(c.type<"ok">())`.
+
+### c.bind(endpoints, transport)
+
+Binds an endpoint, or a nested object of endpoints, to a transport. Returns a
+function (`operation` below), or an object of functions with the same keys:
 
 ```ts
 export const getUser = c.endpoint("/users/{id}", { responses: { 200: c.json<User>() } });
@@ -61,77 +154,51 @@ const api = c.bind({ users: { get: getUser, create } }, transport);
 const user = await api.users.get({ path: { id: 42 } });
 ```
 
-The endpoint exposes its method, template, path parameters, request,
-responses and metadata. For example, `create.method` has the literal type
-`"POST"`. `fetchTransport` accepts a replacement `fetch` for testing.
+### operation(input?)
 
-### Base URL
+Sends the request and returns `{ status, url, headers, body, transport }`.
+Throws a [`ClientError`](#clienterror) if anything fails.
 
-`baseUrl` is a prefix. The transport does not add or remove slashes, so write
-`baseUrl` without a final slash and templates with an initial slash. How the
-base URL applies depends on how the template starts. Parameter values do not
-change it.
+`input` is optional when every part is. A part is optional when its schema
+accepts `undefined` (the schema can then supply a default), when a
+`c.type<T>()` has only optional keys, or when there is nothing to fill in,
+like `path` for a template without parameters.
 
-| Call, with `baseUrl: "https://api.test/v1"` | Sent                          |
-| ------------------------------------------- | ----------------------------- |
-| Template `/users/{id}`, `id: 7`             | `https://api.test/v1/users/7` |
-| Template `https://other.test/users/{id}`    | `https://other.test/users/7`  |
-| Template `//cdn.test/{file}`, `file: "a"`   | `https://cdn.test/a`          |
+In any part, `undefined` is the same as leaving the value out.
 
-A template that starts with `//` keeps its host and gets the scheme of
-`baseUrl`.
+#### query and headers
 
-## Bodies
-
-Without a `body` declaration, a call sends no body. A kind helper declares a
-body. A type argument or a schema gives it a type.
-
-Response entries use the same helpers. Use `{ body, headers }` to add a
-response header schema, for example `404: { headers }`. Without `body`, the
-response has no body.
-
-| Helper           | Request value                   | Decoded response                   |
-| ---------------- | ------------------------------- | ---------------------------------- |
-| `c.none()`       | Omit the body                   | `undefined`                        |
-| `c.json()`       | Passed to `JSON.stringify`      | Parsed JSON                        |
-| `c.text()`       | String                          | String                             |
-| `c.binary()`     | `ArrayBuffer` or view           | `Uint8Array<ArrayBuffer>`          |
-| `c.urlencoded()` | Encoded string or fields        | Record of strings or arrays        |
-| `c.multipart()`  | Fields with text or file values | Record of strings, files or arrays |
-
-Each helper takes an optional schema, for example `c.text(schema)`.
-`c.json<T>()`, `c.text<T>()`, `c.urlencoded<T>()`, and `c.multipart<T>()` also
-take a type argument. `c.kind(name, schema?)` declares a kind of the bound
-transport, for example `c.kind("blob")`.
-
-Fetch also sends `c.kind("blob")` and `c.kind("stream")` bodies and decodes
-them as responses. A `blob` body is a `Blob` or `File`. Fetch uses its
-`type`, if not empty, as the default `Content-Type`.
-
-A `stream` body is a `ReadableStream` of bytes. Chromium requires HTTP/2 or
-later for a streamed upload. Fetch reads the stream once while it sends the
-body. With `follow: true`, a redirect other than 303 fails for a `stream`
-body. Consume or cancel a returned stream when you finish with it.
-
-Without a body, the client sends no default `Content-Type`. The client sends
-JSON `null` as a value. If JSON serialization fails, the call throws a
-`request` error. Do not send a body with Fetch `GET` or `HEAD`.
-
-### Fields, headers and files
-
-Query, URL-encoded, and multipart fields accept records or arrays of
-`[name, value]` pairs. Repeat a name in the pairs or use an array as a record
-value. `null` sends an empty value. A query or URL-encoded body also accepts
-an encoded string. A value with an interface type has no index signature, so
-declare that part with its type, for example
-`query: c.type<Filter>()`.
+Query, URL-encoded and multipart fields take a record or an array of
+`[name, value]` pairs. An array value, or a name repeated in the pairs, sends
+the field more than once. `null` sends an empty value. Query and URL-encoded
+fields also accept an encoded string.
 
 ```ts
 await api.users.get({
   path: { id: 42 },
   query: { tag: ["one", "two"], blank: null, omitted: undefined },
 });
+//=> GET /users/42?tag=one&tag=two&blank=
+```
 
+Header names are sent as written. Names that differ only in case are one
+header, and the last one wins. k6, Playwright and HTTP/2 may change the case.
+`null` removes the header, so `content-type: null` also drops the default
+`Content-Type`. `""` sends an empty value.
+
+#### body
+
+The value for the declared [body helper](#body-helpers). `null` is sent as
+JSON `null`. If `JSON.stringify` fails, the call throws a `request` error.
+
+URL-encoded and multipart bodies follow the [field rules](#query-and-headers).
+Fetch and Playwright also accept a `FormData` body.
+
+A multipart file is `{ data, filename?, mediaType? }`. `filename` defaults
+to `blob` and `mediaType` to `application/octet-stream`. For a typed array
+view, only its own bytes are sent.
+
+```ts
 const upload = c.bind(
   c.endpoint("/files", {
     method: "POST",
@@ -149,249 +216,188 @@ await upload({
 });
 ```
 
-File values accept `data`, `filename?`, and `mediaType?`. The defaults are
-`blob` and `application/octet-stream`. A binary view sends its selected byte
-range. Fetch and Playwright accept `FormData` as the body. k6 accepts
-`http.file()` values as fields. On k6, use `[name, value]` pairs when part
-order matters, for example when an upload requires the file to come last.
+A multipart body sets its own `Content-Type` with the boundary, so a
+`Content-Type` in `headers` is dropped. To send a different one, pass the
+headers with [`c.raw`](#crawvalue-kind).
 
-Headers accept a record. The client sends header names as given. Names that
-differ only in case are one header, so the client sends the last spelling and
-the last value. k6, Playwright, and HTTP/2 can change the case. `null`
-suppresses the header and its library default, and `""` sends an empty value.
-Playwright still applies headers set on its request context. For anonymous
-tests, use a context without inherited authorization. Playwright also requires
-a content type when sending a body.
+#### status
 
-A multipart call uses the encoder's boundary, so the client removes a
-`Content-Type` that the call supplies. To send your own `Content-Type` in a
-negative test, pass the headers as [`c.raw`](#negative-testing).
+Type: `number | number[]` (not empty)\
+Default: every declared status
 
-## Runtime validation
+The statuses to accept. The result is narrowed to them, and any other status
+throws a `status` error. Without `status`, declared 4xx and 5xx statuses are
+accepted too and do not throw. An accepted status that is not declared
+returns the raw headers and `body: undefined`; declare it to read its body.
 
-Validators for `path`, `query`, `headers`, and `body` follow
-[Standard Schema](https://standardschema.dev/).
+#### timeout
 
-```ts
-import { z } from "zod";
+Type: `number`\
+Default: Fetch: none, Playwright: 30 s, k6: 60 s
 
-const getVerifiedUser = c.bind(
-  c.endpoint("/users/{id}", {
-    responses: { 200: c.json(z.object({ id: z.number(), name: z.string() })) },
-  }),
-  transport,
-);
+Milliseconds to wait for the response. `0` disables the Playwright timeout,
+but can expire at once on Fetch and k6, so use a positive number.
 
-const { body: user } = await getVerifiedUser({ path: { id: 42 } });
-```
+#### follow
 
-Request schemas receive the call inputs. Response schemas receive raw headers
-or a decoded body. Both can validate or transform values asynchronously.
+Type: `boolean`\
+Default: `false`
 
-`c.type<T>()` gives `path`, `query`, or `headers` a compile-time type without
-validation, and works as a schema in any kind helper, for example
-`c.text(c.type<"ok">())`.
+Follow redirects and return the final response. Without it, declare the 3xx
+status or accept it with `status`. Browser Fetch reports an unfollowed
+redirect as status 0.
 
-### Reuse inferred types
+#### discard
 
-```ts
-import type { InferInput, InferResponse } from "@dlenroc/typed-client";
+Type: `boolean`\
+Default: `false`
 
-const input = { body: { name: "Ada" } } satisfies InferInput<typeof create>;
-type CreatedUser = InferResponse<typeof create, 201>["body"];
-```
+Check the status and headers, then throw the body away without decoding it.
 
-When a flag changes which fields or responses exist, construct the endpoint
-in the corresponding branch. A conditional spread can hide a required
-field, so TypeScript rejects it at the declaration.
+#### method
 
-If one validator accepts a narrower input than another, TypeScript can infer
-the wider type for `flag ? a : b`. Choose the validator and make the call in
-the same branch when the narrower input matters.
+Type: `c.raw(string)`
 
-For generated clients, export the endpoint declarations from a shared package
-and bind them in each runtime. A flat registry can use
-`satisfies Record<string, Endpoint>` to check its entries and preserve their
-literal paths and statuses.
+Replaces the method of the endpoint, as in `method: c.raw("PATCH")`.
 
-Use the bound function when you also need native transport options, response
-metadata, or the wire type of a transport-specific body kind. Inputs exclude
-raw overrides. Responses default to the union of declared statuses.
+#### transport
 
-A shared helper can accept a bound endpoint from Fetch, Playwright, or k6:
-
-```ts
-import type { Operation } from "@dlenroc/typed-client";
-
-async function seedUser(createUser: Operation<typeof create>) {
-  const { body } = await createUser({ body: { name: "Ada" }, status: 201 });
-  return body.id;
-}
-```
-
-For native options, response metadata, or raw body overrides, use the specific
-bound operation type, for example `typeof api.users.create`.
-
-## Call options and statuses
-
-A call takes one object. It holds the request fields `path`, `query`,
-`headers`, and `body`, and the call options. Native transport options go
-under `transport`.
-
-`undefined` has one meaning everywhere in a call: it is the same as leaving
-the value out, so `{ authorization: token }` with no token sends nothing and
-keeps a default. `null` is a value: an empty field, a suppressed header, or
-JSON `null`.
-
-```ts
-await api.users.get({
-  path: { id: 42 },
-  status: 200,
-  timeout: 5000,
-});
-```
-
-| Option      | Behavior                                                             |
-| ----------- | -------------------------------------------------------------------- |
-| `status`    | Accept one status or a nonempty array and narrow the result.         |
-| `discard`   | Check status and headers, then discard the body before decoding.     |
-| `timeout`   | Milliseconds to wait. Defaults to k6: 60 s, Playwright: 30 s.        |
-| `follow`    | Follow redirects and return the final response. Defaults to `false`. |
-| `method`    | Only a raw value, `c.raw("PATCH")`. It replaces the endpoint method. |
-| `transport` | Native options for the bound transport.                              |
-
-A request part is optional when an omitted value is valid:
-
-- `path` is optional when the template has no parameters and no path schema
-  is declared.
-- `query` and `headers` declared with `c.type<T>()` are optional when every
-  key of `T` is optional.
-- A part with a schema is optional when the schema accepts `undefined`. The
-  schema receives `undefined` and can supply a default.
-- `body` is optional for `c.json()` without a type or a schema.
-
-Without `follow`, declare the 3xx status or accept it with `status`. In a
-browser, Fetch reports an unfollowed redirect as status 0.
-
-`transport` accepts the native request options, except the method, headers,
-and body, which the client sets. A native redirect option overrides `follow`.
-
-Fetch drains discarded bodies chunk by chunk to allow connection reuse. It cancels
-`text/event-stream` bodies on discard because they can stay open indefinitely.
-Use `timeout` or a signal to bound other slow responses.
-
-On k6, a native `timeout` overrides `timeout`. On Fetch, the client combines a
-native `signal` with `timeout`. Use a positive number for a portable deadline.
-Zero disables the Playwright timeout and can expire immediately on Fetch and k6.
+Native request options of the transport, such as Fetch `signal`, Playwright
+`maxRetries` or k6 `tags`. A native redirect option (`redirect`,
+`maxRedirects` or `redirects`) overrides `follow`, and a k6 `timeout`
+overrides `timeout`.
 
 ```ts
 await api.users.get({ path: { id: 42 }, transport: { signal: controller.signal } });
 ```
 
-Calls accept all declared statuses by default, including 4xx and 5xx.
-If there are no declared responses, pass `status` on each call. Accepted
-undeclared statuses return raw headers and `body: undefined`.
+### c.raw(value, kind?)
 
-```ts
-const health = c.bind(c.endpoint("/health"), transport);
-await health({ status: 204 });
-```
+Skips the schema of one part of a call and sends a string part without
+encoding. The other parts are still checked, and responses still use their
+schemas.
 
-### Negative testing
+| Raw part                                    | Effect                                                         |
+| ------------------------------------------- | -------------------------------------------------------------- |
+| `path: c.raw("//host/x")`                   | Replaces the rendered template.                                |
+| `path: { id: c.raw("a/b") }`                | Sends one parameter without percent-encoding.                  |
+| `query: c.raw("a=%ZZ")`                     | Sends the query string as written.                             |
+| `headers: c.raw({ "content-length": "9" })` | Skips the headers schema and keeps a multipart `Content-Type`. |
+| `body: c.raw("{broken")`                    | Sends a string as the JSON text.                               |
+| `body: c.raw("{broken", "text")`            | Sends the value as the given body kind.                        |
+| `method: c.raw("PATCH")`                    | Replaces the method.                                           |
 
-Use `c.raw(value)` to bypass the schema for one request part. The other
-parts keep their usual validation and encoding.
+A raw JSON string is sent unchanged with `Content-Type: application/json`,
+unless the call sets one. Other raw JSON values go through `JSON.stringify`.
+An endpoint without a body accepts one only as `c.raw(value, kind)`.
 
-```ts
-await createUser({ body: c.raw("{broken"), status: 400 });
-```
+A raw `path` follows the same [base URL](#base-url) rules as a template, so
+`c.raw("http://other.test/x")` goes to another host.
 
-This sends malformed JSON and expects HTTP 400. For a JSON body, a raw string
-is the JSON text. The client sends it unchanged with
-`Content-Type: application/json`, unless the call sets `Content-Type`. Other
-raw JSON values are encoded with `JSON.stringify`. Declared responses still
-use their schemas.
+### Responses
 
-| Raw part                                    | Effect                                                                        |
-| ------------------------------------------- | ----------------------------------------------------------------------------- |
-| `path: c.raw("//host/x")`                   | The string replaces the rendered template.                                    |
-| `path: { id: c.raw("a/b") }`                | The value of one parameter is not percent-encoded.                            |
-| `query: c.raw("a=%ZZ")`                     | The query string, or the query record, skips the query schema.                |
-| `headers: c.raw({ "content-length": "9" })` | The record skips the headers schema and keeps a multipart `Content-Type`.     |
-| `body: c.raw("{broken")`                    | A string for a JSON body is sent as the JSON text.                            |
-| `body: c.raw("{broken", "text")`            | The value is sent with the given body kind. Without a kind, the declared one. |
-| `method: c.raw("PATCH")`                    | The method replaces the method of the endpoint.                               |
+Header names are lowercase, and repeated values are joined with `", "`.
+Node Fetch and Playwright join repeated `Set-Cookie` values with a newline.
+Browser Fetch hides `Set-Cookie`.
 
-A raw `path` string follows the same [base URL](#base-url) rules as a
-template, so `c.raw("http://other.test/x")` sends to another host.
+`transport` holds metadata of the transport, such as Fetch `redirected`,
+Playwright `serverAddr` or k6 `timings`.
 
-An endpoint without a `body` declaration accepts no body. To send one anyway,
-use `body: c.raw(value, kind)`.
+Consume or cancel a stream that a call returns. Playwright binary bodies,
+and multipart file data on Playwright and k6, may be views into a larger
+buffer. Use the view itself, as in `new Blob([bytes])`, not its `.buffer`.
 
-## Responses and errors
-
-Responses contain `status`, `url`, `headers`, and `body`. Header names are
-lowercase and each value is a string. Repeated values are joined with
-`", "`. Node Fetch and Playwright separate repeated `Set-Cookie` values
-with a newline. Browser Fetch hides that header, including on same-origin
-requests. The `transport` field carries metadata such as Fetch `redirected`,
-Playwright `serverAddr`, or k6 `timings`.
+### ClientError
 
 ```ts
 import { ClientError } from "@dlenroc/typed-client";
 
 try {
-  await createUser({ body: { name: "Ada" }, status: 201 });
+  await api.users.get({ path: { id: 42 }, timeout: 5000, follow: true });
 } catch (error) {
   if (error instanceof ClientError && error.code === "status") {
-    console.error(error.meta.operationId, error.status);
+    // A status that the endpoint does not declare, such as a 500.
+    console.error(error.status, error.body); // 500 "Internal Server Error"
   }
 
   throw error;
 }
 ```
 
-| Code        | When it occurs                                                                 | Fields                                          |
-| ----------- | ------------------------------------------------------------------------------ | ----------------------------------------------- |
-| `request`   | Nothing was sent because the call input, URL, preparation, or a schema failed. | `schema`, `issues`                              |
-| `transport` | The transport failed to deliver or release the response.                       | `status` if any                                 |
-| `timeout`   | Sending or reading the response timed out.                                     | `status` if received                            |
-| `status`    | The status falls outside the accepted set.                                     | `status`, `headers`, `body`                     |
-| `response`  | The body cannot be decoded, or a response schema rejects the response.         | `status`, `schema`, `issues`, `headers`, `body` |
+Every error has `code`, `method`, `url` (once known), `meta` and `cause`.
+Narrow by `code` for the rest:
 
-Every `ClientError` includes `method`, `meta`, and `cause`. `url` is set when
-available. `schema` names the schema that failed: `path`, `query`, `headers`,
-or `body`. That schema either reported `issues` or threw `cause`. A `response`
-error without `schema` means the body could not be decoded.
+| Code        | When                                                          | Fields                                          |
+| ----------- | ------------------------------------------------------------- | ----------------------------------------------- |
+| `request`   | Nothing was sent: a schema, the URL or the input failed.      | `schema`, `issues`                              |
+| `transport` | The transport failed to send or to release the response.      | `status` if received                            |
+| `timeout`   | Sending or reading the response timed out.                    | `status` if received                            |
+| `status`    | The status is not accepted.                                   | `status`, `headers`, `body`                     |
+| `response`  | The body cannot be decoded, or a response schema rejected it. | `status`, `schema`, `issues`, `headers`, `body` |
 
-`status` and `response` errors have the raw response `headers`. A `status`
-error reads the body as text if the `Content-Type` is JSON, XML, text,
-URL-encoded, or absent. Its `body` is that text, or `undefined` for other types
-or if the body cannot be read. Fetch buffers the full diagnostic text for
-assertions. Use `discard: true` to skip capture or `timeout` to limit the
-wait for a slow or open response. k6 captures bodies according to the accepted
-response declarations and skips capture with `discard: true`.
+`schema` names the schema that failed: `path`, `query`, `headers` or `body`
+for a `request` error, `headers` or `body` for a `response` error. That
+schema reported `issues` or threw `cause`. A `response` error without
+`schema` means the body could not be decoded.
 
 For a `response` error, `body` is the decoded value that the body schema
-rejected. It is `undefined` if the body could not be decoded or the headers
-schema failed. Other errors have no `headers` and no `body`.
+rejected. It is `undefined` if decoding or the headers schema failed.
 
-The message names the method and the URL. If the URL is not built yet, it names
-the endpoint template, for example `POST /users/{id}`. It lists up to
-10 issues, one per line, or gives the first line of the cause and of its cause.
-A `status` error message adds the first 1000 characters of its text body on a
-new line. The message leaves out URL credentials. The `url` and `cause` fields
-keep the full values.
+For a `status` error, `body` is the response text if the `Content-Type` is
+JSON, XML, text, URL-encoded or absent, and `undefined` otherwise. Fetch reads
+the whole text, so use `discard: true` to skip it, or `timeout` to bound a
+slow response. k6 keeps it only in [some cases](#k6transportoptions).
 
-If cleanup fails as well, `cleanupError` holds the secondary failure.
+The message names the method and URL (or the template, if the URL was not
+built yet), leaving out URL credentials, and adds up to 10 schema issues, the
+first line of the cause, or the start of the response text. The `url` and
+`cause` fields keep the full values. If releasing the response fails as well,
+`cleanupError` holds that second error.
 
-## Other transports
+### Base URL
 
-### Playwright
+Each transport takes `baseUrl`, prepended as written. No slash is added or
+removed, so leave the trailing slash off `baseUrl` and start templates with
+`/`.
 
-Use Playwright 1.62 or later. Pass Playwright Test's `request` fixture to the
-transport as its `context`. Playwright sends a binary body with
-`Content-Type: application/octet-stream` unless the call sets one.
+| Template, with `baseUrl: "https://api.test/v1"` | Sent                          |
+| ----------------------------------------------- | ----------------------------- |
+| `/users/{id}`, `id: 7`                          | `https://api.test/v1/users/7` |
+| `https://other.test/users/{id}`, `id: 7`        | `https://other.test/users/7`  |
+| `//cdn.test/{file}`, `file: "a"`                | `https://cdn.test/a`          |
+
+### fetchTransport(options?)
+
+```ts
+import { fetchTransport } from "@dlenroc/typed-client/fetch";
+
+const transport = fetchTransport({ baseUrl: "https://api.example.test/v1" });
+```
+
+Pass `fetch` to replace `globalThis.fetch`, for example with a stub in tests.
+
+Fetch adds two body kinds for [`c.kind`](#body-helpers), for requests and
+responses:
+
+- `blob`: a `Blob` or `File`. Its `type`, if not empty, is the default
+  `Content-Type`.
+- `stream`: a `ReadableStream` of bytes, read once while sending. Chromium
+  streams uploads only over HTTP/2 or later. With `follow: true`, a redirect
+  other than 303 fails. A response schema must release its reader lock before
+  it returns or throws, and if it returns a new stream, consume or cancel the
+  original.
+
+A native `signal` is combined with `timeout`.
+
+A discarded body is read to the end so the connection can be reused, except
+`text/event-stream`, which is cancelled. Use `timeout` or a signal to bound a
+slow body.
+
+Note: Fetch cannot send a body with `GET` or `HEAD`.
+
+### playwrightTransport(options)
+
+Needs Playwright 1.62 or later. Pass the `request` fixture as `context`:
 
 ```ts
 import { test } from "@playwright/test";
@@ -405,25 +411,31 @@ test("get user", async ({ request, baseURL }) => {
 });
 ```
 
-Playwright binary bodies and multipart file data can be views into a larger
-buffer. Pass the byte view itself (for example, `new Blob([bytes])`) to
-use exactly the response bytes.
+Without `baseUrl`, Playwright resolves templates under `use.baseURL`, which
+drops its last path segment unless it ends with a slash:
+`https://api.example.test/v1` and `/users/42` give
+`https://api.example.test/users/42`. Pass `baseURL` as `baseUrl` to get the
+[usual rules](#base-url).
 
-Without `baseUrl`, Playwright resolves relative templates under `use.baseURL`.
-A `use.baseURL` without a final slash drops its last path segment, so
-`https://api.example.test/v1` sends `/users/42` to
-`https://api.example.test/users/42`. Pass `baseURL` as `baseUrl` to keep the
-same [base URL](#base-url) rules as the other transports.
+Headers set on the request context are still sent, so use a context without
+inherited authorization for anonymous tests.
 
-`@playwright/test` already brings in `playwright-core`. If TypeScript reports
-that it cannot find `playwright-core` in the transport's declarations, install
-`playwright-core@^1.62.0` directly.
+A binary body is sent as `application/octet-stream` unless the call sets a
+`Content-Type`. `content-type: null` on a request with a body fails as a
+`request` error, because Playwright cannot remove the header.
 
-### k6
+Only `maxRedirects`, `maxRetries`, `ignoreHTTPSErrors` and `signal` are
+accepted under `transport`.
 
-Use k6 2.2 or later. For TypeScript checking, add `@types/k6@^2.2.0` as a dev
-dependency. `k6Transport` also accepts `http`, a replacement for the `k6/http`
-module.
+`@playwright/test` already brings in `playwright-core`. If TypeScript cannot
+find it, install `playwright-core@^1.62.0`.
+
+### k6Transport(options?)
+
+Needs k6 2.2 or later, and `@types/k6@^2.2.0` as a dev dependency for
+TypeScript. k6 does not load npm packages, so
+[bundle the script](https://grafana.com/docs/k6/latest/using-k6/modules/#use-nodejs-modules)
+first.
 
 ```ts
 import { c } from "@dlenroc/typed-client";
@@ -437,36 +449,79 @@ export default async function () {
 }
 ```
 
-k6 groups metrics by the `name` tag. The transport sets it to the endpoint
-template joined with `baseUrl`, for example
+Pass `http` to replace the `k6/http` module, for example with a stub in tests.
+
+The `name` tag is the template joined with `baseUrl`, such as
 `https://api.example.test/v1/users/{id}`, so all parameter values share one
-series. A `name` in `transport: { tags }` wins.
+metric series. A `name` in `transport: { tags }` wins.
 
-k6 itself joins repeated `Set-Cookie` values with `", "`, which a comma in
-`Expires` makes ambiguous. Read live cookies that match the URL from k6's cookie jar,
-`http.cookieJar().cookiesForURL(url)`.
+With `status`, the accepted statuses are not counted in `http_req_failed`.
+Without it, k6 uses its own rule, so a declared 4xx or 5xx is counted as
+failed. k6 counts each redirect separately, so with
+`follow: true, status: 200` a 302 before the 200 is still counted as failed.
+A `responseCallback` in `transport` wins.
 
-k6 counts a response as failed in `http_req_failed` by its status. If the call
-sets `status`, the transport sets `responseCallback` to
-`http.expectedStatuses` of those statuses, so `status: 404` is not a failure.
-k6 counts each redirect hop separately. With `follow: true, status: 200`,
-a 302 followed by a 200 returns the 200 to the caller, and k6 counts the
-302 as failed. A `responseCallback` in `transport` wins.
+k6 reports a failed request as status 0. The call then fails with a
+`transport` error whose cause has the k6 `error_code` as `code`. Code 1050 is
+a `timeout` error.
 
-k6 reports a failed request as status 0. The transport throws it as an error
-with the k6 `error_code` as `code`, so the call fails with the code
-`transport`. The k6 timeout code, 1050, gives the code `timeout`.
+k6 keeps a response body only if a status the call accepts declares a body
+kind other than `c.none()`, and never with `discard: true`. Otherwise a
+`status` error has `body: undefined`.
 
-See [Loading npm packages in k6](https://grafana.com/docs/k6/latest/using-k6/modules/#use-nodejs-modules).
+k6 joins repeated `Set-Cookie` values with `", "`, which is ambiguous when
+`Expires` has a comma. Read the live cookies for a URL from
+`http.cookieJar().cookiesForURL(url)` instead.
 
-## Custom transports
+Multipart fields also accept `http.file()` values. Use `[name, value]` pairs
+when the part order matters, for example when the file must come last.
 
-A `Transport` is a function. It takes one prepared `TransportRequest` and
-returns a promise of a `TransportResponse`. Use the kind maps to describe what
-it can send and decode. If a transport cannot handle a body kind of an
-endpoint, TypeScript reports the incompatible endpoint at `c.bind`. Bind the
-shared group to each transport and include platform-specific endpoints only
-when the transport supports them.
+### Wrapping a transport
+
+A transport is a function, so a wrapper can change each request. This one
+sends a bearer token and, on a `401`, refreshes it and retries once:
+
+```ts
+import type { Transport } from "@dlenroc/typed-client";
+
+// `session` is your auth client, with token() and refresh().
+function withAuth<Requests extends object, Responses extends object, Options, Metadata extends object>(
+  next: Transport<Requests, Responses, Options, Metadata>,
+): Transport<Requests, Responses, Options, Metadata> {
+  return async (request) => {
+    const send = (token: string) =>
+      next({ ...request, headers: { authorization: `Bearer ${token}`, ...request.headers } });
+
+    const response = await send(await session.token());
+    if (response.status !== 401) return response;
+
+    await response.read("none");
+    return send(await session.refresh());
+  };
+}
+
+const transport = withAuth(fetchTransport({ baseUrl: "https://api.example.test/v1" }));
+```
+
+- Repeat the four type parameters. They keep the body kinds, options and
+  metadata of the wrapped transport, and a wrapper typed as plain `Transport`
+  does not accept `fetchTransport()`.
+- Spread `request.headers` last, so a call can still set its own
+  `authorization`, or remove it with `null`.
+- Release a response with `read("none")` before sending again. A Fetch
+  `stream` body is read once, so it cannot be sent again.
+- If a built-in transport fails, the wrapper catches an internal error
+  whose `cause` is the original error. Callers still get a `ClientError`
+  with the original error as its `cause`.
+
+### Custom transport
+
+A `Transport` is an async function that takes a `TransportRequest` and returns
+a `TransportResponse`. In `Transport<Requests, Responses>`, `Requests` maps
+each body kind it can send to its value type, and `Responses` maps each kind
+it can decode to the value `read` returns. Start from `RequestKindMap` and
+`ResponseKindMap`. See `TransportRequest` and `TransportResponse` for all
+fields.
 
 ```ts
 import { c, type RequestKindMap, type Transport } from "@dlenroc/typed-client";
@@ -479,25 +534,56 @@ const empty: Transport<RequestKindMap, { none: undefined }> =
     read: async () => undefined,
   });
 
-const endpoint = c.endpoint("/ping", { responses: { 204: c.none() } });
-const ping = c.bind(endpoint, empty);
+const ping = c.bind(c.endpoint("/ping", { responses: { 204: c.none() } }), empty);
 await ping();
 ```
 
-See `TransportRequest` for the prepared fields and `TransportResponse` for the reader interface.
+- `request.reference` tells how the template starts: `absolute` with a
+  scheme, `network` with `//`, `path` otherwise. Prefix a `path` URL with your
+  base URL and a `network` URL with the scheme of your base URL. Send an
+  `absolute` URL as written.
+- `read(kind)` is called once. `read("none")` asks to discard the body, so
+  release it there too. For an unaccepted status, the client calls
+  `read("text")` if the `Content-Type` is textual or missing, and
+  `read("none")` otherwise or with `discard: true`. Return `undefined` from
+  `read("text")` if there is no text.
+- Implement `discard()` if `read()` can return a live value, such as a
+  stream. The client calls it when a schema rejects that value.
+- Read the call's native options from `request.options`, and return metadata
+  as the response's `transport`.
+- Apply `request.timeout` and `request.follow` if you can. Throw an error
+  named `TimeoutError` to report a `timeout`.
+- Before retrying, release the previous response with `read("none")`. If
+  building the `TransportResponse` fails, release the native response.
 
-- Apply `request.url` by `request.reference`: for `path`, prefix it with your
-  base URL; for `network`, prefix it with the scheme of your base URL; for
-  `absolute`, send it as written.
-- Bound calls expose `ClientError`. A wrapper that catches a failure from a
-  built-in transport receives a lower-level error with the original `cause`.
-  A custom transport can throw an error named `TimeoutError` to report a timeout.
-- Release buffered resources in `read()`. This includes `read("none")`, which
-  the client calls to skip decoding.
-- For a status outside the accepted set, the client calls `read("text")` if
-  the `Content-Type` is textual or absent. Return `undefined` when diagnostic
-  text is unavailable. Explicit discard and other content types use `read("none")`.
-- If resources can stay live after `read()`, for example a returned stream,
-  implement `discard()`. The client calls it when a schema rejects the value
-  that `read()` returned.
-- The caller owns live resources that a successful call returns.
+## Types
+
+### Operation
+
+A helper typed with `Operation` accepts the same endpoint bound to Fetch,
+Playwright or k6:
+
+```ts
+import type { Operation } from "@dlenroc/typed-client";
+
+async function seedUser(createUser: Operation<typeof create>) {
+  const { body } = await createUser({ body: { name: "Ada" }, status: 201 });
+  return body.id;
+}
+```
+
+`Operation<typeof create>` has no native options or raw bodies, and its
+`transport` metadata is untyped. For those, use the type of the bound
+function, as in `typeof api.users.create`.
+
+### InferInput and InferResponse
+
+```ts
+import type { InferInput, InferResponse } from "@dlenroc/typed-client";
+
+const input = { body: { name: "Ada" } } satisfies InferInput<typeof create>;
+type CreatedUser = InferResponse<typeof create, 201>["body"];
+```
+
+`InferInput` leaves out raw values. `InferResponse` without a status is the
+union of all declared statuses.

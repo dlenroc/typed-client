@@ -28,24 +28,31 @@ interface FetchRequestKinds extends RequestKindMap {
   readonly blob: Blob;
 
   /**
-   * A `ReadableStream` of bytes. Fetch reads the stream once while it sends
-   * the body. With `follow: true`, a redirect other than 303 fails.
+   * A `ReadableStream` of bytes, read once while sending. Chromium streams
+   * uploads only over HTTP/2 or later. With `follow: true`, a redirect other
+   * than 303 fails.
    */
   readonly stream: ReadableStream<Uint8Array>;
 }
 
 interface FetchResponseKinds extends ResponseKindMap {
   readonly blob: Blob;
+
+  /**
+   * A `ReadableStream` of bytes. Consume or cancel it. A schema must release
+   * its reader lock before it returns or throws.
+   */
   readonly stream: ReadableStream<Uint8Array>;
 }
 
+/** Metadata of a Fetch response, as the result's `transport`. */
 export interface FetchMetadata {
   readonly redirected: boolean;
   readonly type: ResponseType;
 }
 
 /**
- * Passed to `fetch`. `redirect` here overrides `follow`. The client
+ * Passed to `fetch`. `redirect` here overrides `follow`. The transport
  * combines `signal` here with `timeout`.
  */
 type FetchNativeOptions = Omit<RequestInit, "method" | "headers" | "body">;
@@ -188,7 +195,7 @@ class FetchResponseHandle implements TransportResponse<FetchResponseKinds, Fetch
   }
 }
 
-/** The transport that {@link fetchTransport} returns. */
+/** Transport returned by {@link fetchTransport}. */
 export type FetchTransport = Transport<
   FetchRequestKinds,
   FetchResponseKinds,
@@ -197,15 +204,11 @@ export type FetchTransport = Transport<
 >;
 
 /**
- * Send requests with the Fetch API of a browser or Node.js 24+.
+ * Transport for the Fetch API of a browser or Node.js 24.11+.
  *
- * @remarks
- * Do not send a body with `GET` or `HEAD`. Pass native options such as
- * `signal` under `transport`. This transport also decodes `blob` and
- * `stream` responses. Consume or cancel returned streams. A stream
- * schema must release its reader lock before it returns or throws.
- * If the schema replaces the stream, consume or cancel the original.
- * Browser CORS and forbidden-header restrictions apply.
+ * Native options such as `signal` go under the call's `transport`. It can
+ * also send and receive `blob` and `stream` bodies. Throws a `TypeError` if
+ * no Fetch is available.
  *
  * @example
  * ```ts
@@ -216,16 +219,16 @@ export type FetchTransport = Transport<
  * const health = c.bind(c.endpoint("/health"), transport);
  * await health({ status: 204, timeout: 5000 });
  * ```
- *
- * @throws
- * A {@link TypeError} if no Fetch implementation is available.
  */
 export function fetchTransport(
   config: {
-    /** Relative endpoints append to this URL's path. */
+    /**
+     * Prepended as written to a template or raw path without a scheme. A path
+     * starting with `//` takes only its scheme.
+     */
     readonly baseUrl?: string;
 
-    /** @defaultValue globalThis.fetch */
+    /** Fetch to use instead of `globalThis.fetch`, for example a stub. */
     readonly fetch?: typeof globalThis.fetch;
   } = {},
 ): FetchTransport {

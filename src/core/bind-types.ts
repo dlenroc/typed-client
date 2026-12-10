@@ -30,35 +30,29 @@ import type {
 
 export interface CoreOptions<Status extends number = number> {
   /**
-   * A status array must be nonempty. Accepted undeclared statuses return
-   * raw headers and `body: undefined`.
-   *
-   * @defaultValue All declared response statuses
+   * Statuses to accept. The result is narrowed to them, and any other status
+   * throws a `status` error. Defaults to every declared status. An array must
+   * not be empty. An accepted status that is not declared returns the raw
+   * headers and `body: undefined`.
    */
   readonly status?: Status | readonly Status[];
 
   /**
-   * Check status and headers, then discard the body before decoding.
-   *
-   * @defaultValue false
+   * Check the status and headers, then throw the body away without decoding
+   * it. Defaults to `false`.
    */
   readonly discard?: boolean;
 }
 
-/** Call options that each transport applies if it can. */
+// Call options that each transport applies if it can.
 interface CommonOptions {
   /**
-   * Milliseconds to wait for the response.
-   *
-   * @defaultValue k6: 60 s, Playwright: 30 s
+   * Milliseconds to wait for the response. Defaults to none on Fetch, 30 s on
+   * Playwright and 60 s on k6.
    */
   readonly timeout?: number;
 
-  /**
-   * Follow redirects and return the final response.
-   *
-   * @defaultValue false
-   */
+  /** Follow redirects and return the final response. Defaults to `false`. */
   readonly follow?: boolean;
 }
 
@@ -136,15 +130,29 @@ type PathProperty<Spec extends Endpoint, Mode> =
   [Defined<Spec["request"]["path"]>] extends [never]
     ? [KeysOfPath<Spec>] extends [never]
       ? Mode extends true
-        ? { readonly path?: RawOf<Mode, string> }
+        ? {
+            /**
+             * Raw path to send instead of the template, as in
+             * `c.raw("//host/x")`.
+             */
+            readonly path?: RawOf<Mode, string>;
+          }
         : {}
       : string extends KeysOfPath<Spec>
         ? {
+            /**
+             * Values for the `{name}` parameters of the path, sent
+             * percent-encoded.
+             */
             readonly path?:
               | Readonly<Record<string, PathScalar | RawOf<Mode, string>>>
               | RawOf<Mode, string>;
           }
         : {
+            /**
+             * Values for the `{name}` parameters of the path, sent
+             * percent-encoded.
+             */
             readonly path:
               | Readonly<Record<KeysOfPath<Spec>, PathScalar | RawOf<Mode, string>>>
               | RawOf<Mode, string>;
@@ -211,7 +219,7 @@ type CommonInput<Branches> =
 type RequestBodyInputs<Body extends NormalizedBody, Adapter extends AnyTransport> =
   Body extends unknown ? (value: RequestBodyInput<Body, Adapter>) => void : never;
 
-// A raw string at a JSON body is sent using the transport's text kind.
+// A raw string for a JSON body is sent using the transport's text kind.
 type NonString = object | number | bigint | boolean | symbol | null | undefined;
 
 type RawBodyInputs<Kind extends string, Adapter extends AnyTransport> =
@@ -223,8 +231,8 @@ type RawBodyInputs<Kind extends string, Adapter extends AnyTransport> =
             : never)) => void
     : (value: TransportBody<Kind, Adapter>) => void;
 
-// In a call, `unknown` is written as a union. Then the raw values stay in the
-// type, and the position gives its kinds to `c.raw`.
+// In a call, write `unknown` as a union, so that raw values stay in the type
+// and the position can pass its kinds to `c.raw`.
 type AnyValue<Value, Mode> =
   Mode extends true ? (unknown extends Value ? {} | null | undefined : Value) : Value;
 
@@ -259,7 +267,10 @@ type RequestFor<Spec extends Endpoint, Adapter extends AnyTransport, Mode = true
             >) &
       (Mode extends true
         ? {
-            /** Only a raw value. It replaces the method of the endpoint. */
+            /**
+             * Method to send instead of the endpoint's. Wrap it in `c.raw`, as
+             * in `c.raw("PATCH")`.
+             */
             readonly method?: RawOf<true, HttpMethod>;
           }
         : {})
@@ -270,11 +281,11 @@ type TransportOption<Options> =
     ? { readonly transport?: any }
     : {} extends Options
       ? {
-          /** Options of the bound transport. */
+          /** Native options of the bound transport, such as Fetch `signal`. */
           readonly transport?: Options;
         }
       : {
-          /** Options of the bound transport. */
+          /** Native options of the bound transport, such as Fetch `signal`. */
           readonly transport: Options;
         };
 
@@ -401,18 +412,23 @@ type ResponseFor<
     ? {
         readonly status: Status;
 
-        /** The final response URL, after redirects. */
+        /** Final URL, after any redirects. */
         readonly url: string;
 
-        /** Raw headers, or the output of the response headers schema. */
+        /**
+         * Headers with lowercase names, or the output of the headers schema.
+         */
         readonly headers: FinalHeaders<Response>;
 
-        /** The decoded body, or the output of the response body schema. */
+        /**
+         * Decoded body, or the output of the body schema. `undefined` with
+         * `discard: true`.
+         */
         readonly body: MaybeDiscard<Options, DecodedBody<Response, Adapter>>;
 
         /**
-         * For example, Fetch `redirected`, Playwright `serverAddr`, or k6
-         * `timings`.
+         * Transport metadata, such as Fetch `redirected`, Playwright
+         * `serverAddr` or k6 `timings`.
          */
         readonly transport: ResultMetadata<Awaited<ReturnType<Adapter>>>;
       }
@@ -436,8 +452,8 @@ type ContractTransport = Transport<
 >;
 
 /**
- * The input of an endpoint or bound call, without raw values. A bound
- * call also includes its transport options.
+ * Input of an endpoint or bound function, without raw values. For a bound
+ * function it includes the `transport` options.
  *
  * @example
  * ```ts
@@ -457,10 +473,10 @@ type InferredStatuses<Spec extends Endpoint, Status> =
   Status extends number ? Status : DeclaredStatuses<Spec>;
 
 /**
- * The result of an endpoint or bound call, narrowed to the specified
- * status or union of statuses. Defaults to all declared statuses.
- * A bound call includes its transport metadata. Accepted undeclared
- * statuses have raw headers and an undefined body.
+ * Result of an endpoint or bound function for the given statuses, or for
+ * every declared status. For a bound function it includes the transport
+ * metadata. An accepted undeclared status has raw headers and
+ * `body: undefined`.
  *
  * @example
  * ```ts
@@ -518,9 +534,10 @@ type SupportsPortableCall<Spec extends Endpoint, Adapter extends AnyTransport> =
         : boolean;
 
 /**
- * A bound endpoint. Use `Operation<typeof endpoint>` for a helper that
- * sends portable inputs. Supply the adapter type to use its native options,
- * raw body kinds and metadata. Without type arguments, any operation matches.
+ * A bound endpoint. `Operation<typeof endpoint>` accepts the endpoint bound
+ * to Fetch, Playwright or k6, without native options or raw bodies. Add the
+ * transport type, as in `Operation<typeof endpoint, FetchTransport>`, to keep
+ * them. Without type arguments, any bound endpoint matches.
  */
 export interface Operation<
   Spec extends Endpoint = any,
@@ -529,18 +546,9 @@ export interface Operation<
   readonly [portable]: SupportsPortableCall<Spec, Adapter>;
 
   /**
-   * Send the request and return the checked response. Accepts all
-   * declared statuses by default. Pass `status` to select which statuses
-   * to accept and narrow the result.
-   *
-   * @remarks
-   * Use `c.raw(value)` on one part to send it as given. Use
-   * `discard: true` to check status and headers, then discard the body
-   * before decoding.
-   *
-   * @throws
-   * A {@link ClientError} if the call fails, including an unexpected
-   * status.
+   * Send the request and return the checked response. Accepts every declared
+   * status unless `status` says otherwise. Throws a {@link ClientError} if the
+   * call fails, including on a status it does not accept.
    *
    * @example
    * ```ts

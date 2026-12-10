@@ -124,8 +124,8 @@ const textualType =
 
 /**
  * Release the response of a status error. Read the body as text if its
- * type is textual. If that read fails, the body is `undefined`, and only a
- * failed release sets `cleanupError`.
+ * type is textual or absent. If that read fails, the body is `undefined`,
+ * and only a failed release sets `cleanupError`.
  */
 async function rejectStatus(
   handle: TransportResponse<any, any>,
@@ -221,7 +221,7 @@ async function call(
   let body = input?.body;
   let bodyKind = request.body.kind;
 
-  // A raw part skips its schema and its encoding.
+  // A raw part skips its schema. Raw strings are also sent without encoding.
   const rawPath = isRaw(path);
   if (rawPath) {
     path = rawParts(path as never)[0];
@@ -520,8 +520,20 @@ async function call(
 }
 
 /**
- * Create one function for each endpoint of the tree. Groups keep their
- * keys.
+ * Bind endpoints to a transport. Returns a function for an endpoint, or an
+ * object of functions with the same keys for a nested object of endpoints.
+ *
+ * Transports come from `/fetch`, `/playwright` and `/k6`. See
+ * {@link Transport} to write one.
+ *
+ * @example
+ * ```ts
+ * import { fetchTransport } from "@dlenroc/typed-client/fetch";
+ *
+ * const transport = fetchTransport({ baseUrl: "https://api.example.test" });
+ * const create = c.bind(createUser, transport);
+ * const { body } = await create({ body: { name: "Ada" }, status: 201 });
+ * ```
  */
 export function bind<const Contract extends object, Adapter extends AnyTransport>(
   contract: Contract,

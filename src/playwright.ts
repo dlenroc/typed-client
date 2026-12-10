@@ -25,6 +25,7 @@ import {
   prepareHeaders,
 } from "./http.js";
 
+/** Metadata of a Playwright response, as the result's `transport`. */
 export interface PlaywrightMetadata {
   readonly timing: ReturnType<APIResponse["timing"]>;
 
@@ -44,7 +45,7 @@ export interface PlaywrightMetadata {
 type PlaywrightContext = Pick<APIRequestContext, "fetch">;
 type PlaywrightFetchOptions = NonNullable<Parameters<APIRequestContext["fetch"]>[1]>;
 
-/** Passed to `fetch`. `maxRedirects` here overrides `follow`. */
+/** Passed to Playwright's `fetch`. `maxRedirects` here overrides `follow`. */
 type PlaywrightNativeOptions = Pick<
   PlaywrightFetchOptions,
   "maxRedirects" | "maxRetries" | "ignoreHTTPSErrors" | "signal"
@@ -197,7 +198,7 @@ function underUseBaseUrl(request: { readonly url: string; readonly reference: Re
     : request.url;
 }
 
-/** The transport that {@link playwrightTransport} returns. */
+/** Transport returned by {@link playwrightTransport}. */
 export type PlaywrightTransport = Transport<
   RequestKindMap,
   ResponseKindMap,
@@ -206,11 +207,12 @@ export type PlaywrightTransport = Transport<
 >;
 
 /**
- * Send requests with Playwright and dispose each response after use.
+ * Transport for a Playwright request context. Each response is disposed
+ * after use.
  *
- * @remarks
- * Use Playwright 1.62 or later. Do not set `content-type: null` on a
- * request with a body.
+ * Needs Playwright 1.62 or later. Playwright cannot remove `Content-Type`
+ * from a request with a body, so `content-type: null` there fails as a
+ * `request` error. See [API testing](https://playwright.dev/docs/api-testing).
  *
  * @example
  * ```ts
@@ -230,19 +232,19 @@ export type PlaywrightTransport = Transport<
  *   await context.dispose();
  * }
  * ```
- *
- * @see {@link https://playwright.dev/docs/api-testing | API testing}
  */
 export function playwrightTransport(config: {
   /**
-   * The `request` fixture or a context from `request.newContext()`.
-   * Dispose contexts you create.
+   * The `request` fixture, or a context from `request.newContext()` that you
+   * dispose yourself.
    */
   readonly context: PlaywrightContext;
 
   /**
-   * Relative endpoints append to this URL's path. Without it, Playwright
-   * resolves them under `use.baseURL`.
+   * Prepended as written to a template or raw path without a scheme. A path
+   * starting with `//` takes only its scheme. Without it, Playwright resolves
+   * templates against `use.baseURL`, which drops its last path segment
+   * unless it ends with `/`.
    */
   readonly baseUrl?: string | undefined;
 }): PlaywrightTransport {
@@ -254,8 +256,8 @@ export function playwrightTransport(config: {
     let prepared = false;
 
     try {
-      // The request sets the headers, the body, and the URL; the options
-      // never do.
+      // The call sets the headers, the body and the query, so native options
+      // cannot.
       const {
         headers: _headers,
         data: _data,

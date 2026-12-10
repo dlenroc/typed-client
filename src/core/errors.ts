@@ -4,60 +4,44 @@ type Meta = Readonly<Record<string, unknown>>;
 
 type SchemaPart = "path" | "query" | "headers" | "body";
 
-/**
- * The error that a bound call throws. Narrow by `code` to read its fields.
- *
- * @remarks
- * - `request`: Nothing was sent because the call input, URL, preparation,
- *   or a schema failed.
- * - `transport`: The transport failed to deliver or release a response.
- * - `timeout`: The transport failed with an error named `TimeoutError`.
- * - `status`: The status falls outside the accepted set.
- * - `response`: The body cannot be decoded, or a response schema rejects
- *   the response.
- *
- * `schema` names the schema that failed. It reported `issues` or threw
- * `cause`. `status` and `response` errors keep the raw response `headers`
- * and the `body` that the client read.
- *
- * @example
- * ```ts
- * if (error instanceof ClientError && error.code === "status") {
- *   console.log(error.meta.operationId, error.status);
- * }
- * ```
- */
 export type ClientError = Error & {
   readonly method: string;
 
-  /** Resolved request or response URL, when available. */
+  /** Request or response URL, once known. */
   readonly url: string | undefined;
 
-  /** The endpoint's metadata object, passed by reference. */
+  /** The endpoint's `meta`, by reference. */
   readonly meta: Meta;
 
   readonly cause: unknown;
 
-  /** Present only when cleanup failed as well as the primary failure. */
+  /** A second failure while releasing the response, if any. */
   cleanupError?: unknown;
 } & (
     | {
         /**
-         * Nothing was sent because the call input, URL, preparation, or a
-         * schema failed.
+         * `request`: nothing was sent, because the input, the URL, a schema or
+         * encoding the request failed.
          */
         readonly code: "request";
         readonly status: undefined;
+
+        /**
+         * Schema that failed, if any. It reported `issues` or threw `cause`.
+         */
         readonly schema: SchemaPart | undefined;
         readonly issues: readonly StandardIssue[] | undefined;
         readonly headers: undefined;
         readonly body: undefined;
       }
     | {
-        /** The transport failed to deliver or release a response. */
+        /**
+         * `transport`: the transport failed to send the request or to release
+         * the response.
+         */
         readonly code: "transport";
 
-        /** Set when a response arrived but could not be released. */
+        /** Status, if a response arrived but could not be released. */
         readonly status: number | undefined;
         readonly schema: undefined;
         readonly issues: undefined;
@@ -65,8 +49,10 @@ export type ClientError = Error & {
         readonly body: undefined;
       }
     | {
-        /** The transport failed with an error named `TimeoutError`. */
+        /** `timeout`: sending or reading the response timed out. */
         readonly code: "timeout";
+
+        /** Status, if the response arrived before the timeout. */
         readonly status: number | undefined;
         readonly schema: undefined;
         readonly issues: undefined;
@@ -74,7 +60,7 @@ export type ClientError = Error & {
         readonly body: undefined;
       }
     | {
-        /** The status falls outside the accepted set. */
+        /** `status`: the status is not accepted. */
         readonly code: "status";
         readonly status: number;
         readonly schema: undefined;
@@ -82,27 +68,32 @@ export type ClientError = Error & {
         readonly headers: ResponseHeaders;
 
         /**
-         * The body as text if the `Content-Type` is textual or absent.
-         * `undefined` for other types or if the body cannot be read.
+         * Response text if the `Content-Type` is textual or absent, otherwise
+         * `undefined`. Also `undefined` with `discard: true` or if the body
+         * cannot be read. On k6, a body is kept only if an accepted status
+         * declares a body kind.
          */
         readonly body: string | undefined;
       }
     | {
         /**
-         * The body cannot be decoded, or a response schema rejects the
-         * response.
+         * `response`: the body cannot be decoded, or a response schema
+         * rejected it.
          */
         readonly code: "response";
         readonly status: number;
 
-        /** `undefined` when the body could not be decoded. */
+        /**
+         * Schema that failed, or `undefined` if the body could not be
+         * decoded. It reported `issues` or threw `cause`.
+         */
         readonly schema: "headers" | "body" | undefined;
         readonly issues: readonly StandardIssue[] | undefined;
         readonly headers: ResponseHeaders;
 
         /**
-         * The decoded value that the body schema rejected. `undefined` if
-         * the body could not be decoded or the headers schema failed.
+         * Decoded value that the body schema rejected, or `undefined` if
+         * decoding or the headers schema failed.
          */
         readonly body: unknown;
       }
@@ -261,6 +252,25 @@ class ClientErrorInstance extends Error {
 Object.defineProperty(ClientErrorInstance, "name", { value: "ClientError" });
 ClientErrorInstance.prototype.name = "ClientError";
 
+/**
+ * Error thrown by a bound call. Narrow by `code` to read the fields of each
+ * kind of failure:
+ *
+ * - `request`: nothing was sent, because the input, the URL, a schema or
+ *   encoding the request failed.
+ * - `transport`: the transport failed to send the request or to release the
+ *   response.
+ * - `timeout`: sending or reading the response timed out.
+ * - `status`: the status is not accepted.
+ * - `response`: the body cannot be decoded, or a response schema rejected it.
+ *
+ * @example
+ * ```ts
+ * if (error instanceof ClientError && error.code === "status") {
+ *   console.log(error.status, error.body);
+ * }
+ * ```
+ */
 export const ClientError = ClientErrorInstance as unknown as {
   /** @internal */
   new (fields: ClientErrorFields): ClientError;

@@ -25,14 +25,14 @@ type PairOf<Pairs extends RawPair, Kind> = Extract<Pairs, readonly [unknown, Kin
 
 type KindOf<Pairs extends RawPair> = Pairs[1] & string;
 
-// An invalid kind is an error on the argument. Then the result has no second
-// error.
+// An invalid kind is reported on the argument, so the result does not report
+// it again.
 type Checked<Pairs extends RawPair, Kind, Type> =
   [KindOf<Pairs>] extends [Kind] ? any : Type;
 
 /**
- * A call value that the client sends as given. The client does not
- * validate it with the schema of its part and does not encode it.
+ * A call value marked with `c.raw`. The client skips the schema of its part
+ * and sends a string without encoding it.
  */
 export interface Raw<Pair extends RawPair = RawPair> {
   readonly [rawMark]: Pair;
@@ -52,8 +52,19 @@ export function rawParts(value: Raw): RawPair {
 }
 
 /**
- * Mark one part of a call as raw. The position of the call gives the
- * permitted values and kinds.
+ * Send one part of a call without its schema, for negative tests. Strings
+ * are sent without encoding: a raw path, path parameter or query string as
+ * written, and a raw string for a JSON body as the JSON text. The other
+ * parts are still checked. `c.raw(value, kind)` sends a body as another
+ * body kind.
+ *
+ * @example
+ * ```ts
+ * await create({ body: c.raw("{broken"), status: 400 });
+ * await create({ body: c.raw("plain", "text"), status: 415 });
+ * await get({ path: { id: c.raw("a/b") }, status: 404 });
+ * await get({ path: c.raw("//host/x"), status: 200 });
+ * ```
  */
 export function raw<const Value>(value: Value): Raw<readonly [Value, undefined]>;
 export function raw<
